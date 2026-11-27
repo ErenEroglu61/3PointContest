@@ -9,3 +9,4 @@ data/
 screenshots/
 .pytest_cache/
 3PointContest/
+.pytest_cache/
