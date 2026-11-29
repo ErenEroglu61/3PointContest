@@ -1,14 +1,13 @@
 """Topların 3B gösterimi: rack'teki, eldeki ve havadaki topların çizim listesi."""
-import math
 from dataclasses import dataclass
 
 import numpy as np
 
 from src.contest.balls import BallType
 from src.contest.rack import build_stations
-from src.game import layout
 from src.graphics.utils.hoop import (MAT_BALL, MAT_BLUE_MONEY, MAT_MONEY, ball_slot_position)
-from src.graphics.utils.math_utils import rotate_axis, rotate_x, rotate_y
+from src.graphics.player_model import held_ball_offset
+from src.graphics.utils.math_utils import rotate_x, rotate_y
 
 MATERIAL_FOR = {BallType.NBA: MAT_BALL, BallType.MONEY: MAT_MONEY, BallType.BLUE_MONEY: MAT_BLUE_MONEY}
 
@@ -50,10 +49,14 @@ def round_balls(game_round) -> list[BallDraw]:
         x, z = game_round.player_position()
         fx, fz = game_round.facing()
         lift = game_round.meter.value if game_round.meter.charging else 0.0
-        y = 1.25 + lift * (layout.RELEASE_HEIGHT - 1.25)
-        pos = np.array([x + fx * (0.35 - 0.05 * lift), y, z + fz * (0.35 - 0.05 * lift)])
-        draws.append(BallDraw(pos, ball_type, rotate_y(math.atan2(fx, fz))))
+        y, forward = held_ball_offset(lift)
+        pos = np.array([x + fx * forward, y, z + fz * forward])
+        rotation = np.eye(4)
+        rotation[:3, :3] = game_round.held_orientation()
+        draws.append(BallDraw(pos, ball_type, rotation))
     for fb in game_round.flying:
         b = fb.body
-        draws.append(BallDraw(b.position.copy(), fb.ball_type, rotate_axis(b.spin_axis, b.spin_angle)))
+        rotation = np.eye(4)
+        rotation[:3, :3] = b.orientation
+        draws.append(BallDraw(b.position.copy(), fb.ball_type, rotation))
     return draws

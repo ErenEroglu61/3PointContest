@@ -24,14 +24,18 @@ Projede iki ana bileşen bulunur:
 - **Oyun motoru:** Puanlama, atış sırası, money topu ve mavi money eliminasyonu, tiebreaker ve şampiyonluk turu kurallarını grafikten bağımsız olarak uygular. Test edilebilir bir Python modülüdür.
 - **Görsel katman:** Saha, pota, toplar ve pedestallerden oluşan 3B sahneyi ModernGL ile çizer. Oyun motorunun durumunu okuyarak ekrana yansıtır.
 
-Proje, iki tur ve sekiz oyunculu bir turnuva formatını destekler. Oyuncu, 7 yapay zekâ rakibe karşı turnuvaya katılabilir ya da tek turluk antrenman yapabilir.
+Proje, iki tur ve sekiz oyunculu bir turnuva formatını destekler. Oyuncu, 7 yapay zekâ rakibe karşı turnuvaya katılabilir, aynı klavyede bir arkadaşıyla sırayla atarak ikili maç yapabilir ya da tek turluk antrenman yapabilir.
 
 **Öne çıkan özellikler**
 
 - Gerçek top fiziği: yerçekimi, çember/panya/zemin çarpışmaları ve sekmeler; sayı, topun çemberin içinden aşağı geçmesiyle tespit edilir.
+- Topun dönüşü: her şut saniyede ~2.5 tur backspin ile çıkar. Açısal hız, temas noktasındaki sürtünme impulsuyla güncellenir: backspin'li top yerde "fren yapar", yerde kayma bitince kaymadan yuvarlanır. Topun yönelimi bir dönüş matrisiyle (Rodrigues) tutulur, dikişler gerçek dönüşü gösterir.
 - Güç barı ile atış: barı yeşil alanda bırakan oyuncunun topu girer, hata büyüdükçe top kısa ya da uzun düşer.
 - Gölge haritası (shadow mapping, 3x3 PCF), Phong aydınlatma ve prosedürel saha dokusu (parke, çizgiler, logo çıkartmaları).
 - Shader içinde prosedürel top desenleri (NBA, money, mavi money) ve sayı olunca sallanan file animasyonu.
+- Eklemli oyuncu modeli: kalça, omurga, baş, kollar ve bacaklardan oluşan ~2 m'lik iskelet. Kollar ve bacaklar iki kemikli ters kinematikle (2-bone IK) çözülür: eller topu tutar, ayaklar yere basar. Güç barıyla senkron şut ritmi (çömel, yüksel, parmak ucu), sıçrama, bilek kırarak takip hareketi ve istasyonlar arası koşu animasyonu.
+- Seyirciler: ~2000 seyirci tek bir instanced draw call ile çizilir. Sallanma, kol kaldırma ve sayı sonrası ayağa fırlama vertex shader'da yapılır.
+- SSAO (screen-space ambient occlusion): sahne MSAA'lı bir G-buffer'a (renk + görüş uzayı normal/derinlik) çizilir; 16 örnekli yarım küre AO, 4x4 bulanıklaştırma ve birleştirme geçişiyle köşelerde, rack altlarında ve tribün basamaklarında temas gölgesi oluşur.
 - Üç kamera modu: oyuncu gözü, yayın kamerası, serbest kamera.
 - HUD: süre, skor, 27 topun durumunu gösteren rack takibi ve güç barı (harici font gerektirmeyen bitmap yazı tipi).
 - Prosedürel ses efektleri, JSON'da saklanan en yüksek skor tablosu ve F12 ile ekran görüntüsü.
@@ -60,7 +64,11 @@ Ek bir görsel, font ya da ses dosyası kullanılmaz: saha dokusu, yazı tipi at
 **Çizim akışı (her kare):**
 1. Gölge geçişi: sahne, ışığın bakış açısından 2048x2048 derinlik dokusuna çizilir.
 2. Sahne geçişi: Phong aydınlatma ve gölge karşılaştırması (`sampler2DShadow`, 3x3 PCF) yapılır.
-3. Saydam öğeler (file, işaret halkası) ve HUD tek bir draw call ile çizilir.
+   Saydam öğeler (file, işaret halkası) aynı G-buffer'a çizilir ama normal/derinlik kanalına yazmaz.
+3. MSAA çözümleme: renk ve normal/derinlik tamponları dokulara kopyalanır.
+4. SSAO geçişi: tam ekran üçgen; her piksel için 16 örnek, 4x4 gürültü dokusuyla döndürülür.
+5. 4x4 bulanıklaştırma ve birleştirme (renk x AO). `O` tuşu: açık / kapalı / yalnızca AO tamponu.
+6. HUD tek bir draw call ile çizilir.
 ## Proje Yapısı
 ````
 3-point-contest/
@@ -74,6 +82,7 @@ Ek bir görsel, font ya da ses dosyası kullanılmaz: saha dokusu, yazı tipi at
 │   ├── app.py               # Motor ve grafik katmanını bağlar: ekranlar, girdi, HUD, ses
 │   ├── audio.py             # Prosedürel ses efektleri (Windows: winsound)
 │   ├── contest/             # Oyun motoru (Eren: kuralların kodlanması)
+│   │   ├── versus.py        # Yerel iki oyunculu maç ve tiebreaker
 │   │   ├── locations.py     # 5 ana lokasyon, 2 "From the Logo" pedestalı, yarışma sırası
 │   │   ├── balls.py         # Top türleri: NBA (1), money (2), mavi money (3)
 │   │   ├── rack.py          # Rack durumu, sıra kontrolü, void ve eliminasyon
@@ -83,25 +92,27 @@ Ek bir görsel, font ya da ses dosyası kullanılmaz: saha dokusu, yazı tipi at
 │   │   ├── ai.py            # Yapay zekâ rakipler (tur simülasyonu)
 │   │   └── records.py       # En yüksek skorlar (JSON)
 │   ├── physics/
-│   │   ├── ball_physics.py  # Yerçekimi, çember/panya/zemin çarpışması, sayı tespiti
+│   │   ├── ball_physics.py  # Yerçekimi, çarpışmalar, backspin/sürtünme/yuvarlanma, sayı tespiti
 │   │   └── shot.py          # Atış hızı çözümü ve güç barı
 │   ├── game/
 │   │   ├── layout.py        # Saha ölçüleri ve atış noktalarının koordinatları
 │   │   └── round.py         # Bir oyuncunun turu: süre, istasyonlar, havadaki toplar
 │   └── graphics/            # Görsel katman (Emre: ModernGL çevre tasarımı)
 │       ├── window.py        # GLFW pencere ve OpenGL 3.3 context
-│       ├── renderer.py      # Gölge + sahne geçişi
+│       ├── renderer.py      # Gölge, G-buffer, SSAO, bulanıklaştırma, birleştirme
+│       ├── player_model.py  # Eklemli oyuncu: iskelet, 2-bone IK, şut/sıçrama/koşu animasyonu
+│       ├── crowd.py         # Seyirci mesh'i ve instance verisi
 │       ├── camera.py        # View/projection, oyuncu/yayın/serbest kamera
 │       ├── mesh.py          # Kutu, küre, silindir, simit, file geometrisi; VBO/VAO
 │       ├── court.py         # Prosedürel saha dokusu
 │       ├── ball_object.py   # Topların 3B gösterimi
 │       ├── hud.py, font.py  # 2B arayüz ve bitmap yazı tipi
-│       ├── shaders/         # basic (sahne), depth (gölge), hud
+│       ├── shaders/         # basic, depth, crowd (instanced), ssao, ssao_blur, composite, hud
 │       └── utils/
 │           ├── hoop.py      # Pota, rack, pedestal, tribün parçaları
 │           ├── math_utils.py
 │           └── image.py     # Bağımlılıksız PNG yazıcı
-└── tests/                   # 101 test (motor, fizik, tur, yapay zekâ, grafik verisi)
+└── tests/                   # 138 test (motor, fizik, dönüş, ikili maç, oyuncu IK, seyirci, grafik verisi)
 ````
 ## Kurulum
 Python 3.12 önerilir.
@@ -118,6 +129,7 @@ pip install -r requirements.txt
 ```bash
 python main.py                              # oyunu başlatır
 python main.py --name EMRE --seed 42        # oyuncu adı, tekrarlanabilir turnuva
+python main.py --name EMRE --name2 EREN     # ikili maçta oyuncu adları
 python main.py --mute                       # sessiz
 python main.py --screenshot shot.png        # pencere açmadan bir kare kaydeder
 python main.py --benchmark 300              # penceresiz performans ölçümü
@@ -127,16 +139,22 @@ python -m tools.experiments                 # deney tablolarını üretir
 
 | Tuş | İşlev |
 |-----|-------|
-| `ENTER` / `P` | Menüde turnuva / antrenman |
+| `ENTER` / `2` / `P` | Menüde turnuva / iki oyuncu / antrenman |
 | `←` `→` veya `1`-`5` | All money rack yerini seç |
 | `SPACE` basılı tut, bırak | Güç barını doldur, yeşil alanda bırakınca at |
 | `TAB` | Logo pedestalını atla (mavi money elenir) |
 | `C` | Kamera: oyuncu / yayın / serbest |
+| `O` | SSAO: açık / kapalı / yalnızca AO tamponu |
+| `R` | İkili maç sonunda rövanş (atış sırası değişir) |
 | `W A S D Q E` + fare sürükle | Serbest kamera |
 | Fare tekerleği | Yakınlaştır |
 | `F1` / `F12` / `ESC` | Yardım / ekran görüntüsü / menü |
 
+**İkili maç:** Oyuncular aynı klavyede sırayla 70 saniyelik tur atar ve her biri kendi all-money rack'ini seçer. Sırası gelen oyuncu, rakibinin skorunu ve geçmesi gereken hedefi ekranda görür. Skorlar eşitse 30 saniyelik tiebreaker oynanır; eşitlik bozulana kadar tekrarlanır. İkinci oyuncu mavi formayla atar.
+
 ![Oyuncu kamerası](docs/screenshot_shooter.png)
+
+![Şut anında oyuncu modeli](docs/screenshot_player.png)
 
 ## Deneyler
 
@@ -144,10 +162,13 @@ python -m tools.experiments                 # deney tablolarını üretir
 
 | Ölçüm | Değer |
 |-------|-------|
-| Ortalama kare süresi | 2.22 ms (≈450 FPS) |
-| 95. yüzdelik | 2.56 ms |
+| Ortalama kare süresi | 2.74 ms (≈365 FPS) |
+| 95. yüzdelik | 3.08 ms |
+| SSAO geçişlerinin maliyeti | ≈0.19 ms |
 
-Fizik ilk sürümde 3 elemanlı NumPy dizileriyle yazılmıştı ve bir tur simülasyonu yaklaşık 20 sn sürüyordu. İç döngü saf Python float'larına çevrildi, ince adım (1/600 sn) yalnızca pota çevresinde kullanıldı. Böylece 101 testin tamamı 1 saniyenin altında çalışıyor.
+Seyirciler, oyuncu modeli ve SSAO eklendikten sonra kare süresi önce 7.2 ms'ye çıktı. Profil sonucu darboğazın GPU değil Python olduğunu gösterdi: uniform atamasındaki `name in program` kontrolü programın tüm üyelerini her çağrıda dolaşıyordu (kare başına ~1300 çağrı), oyuncu modeli de 3 elemanlı vektörlerde `np.cross` / `np.linalg.norm` kullanıyordu. Uniform aramaları önbelleğe alınıp küçük vektör işlemleri elle yazılınca süre 2.7 ms'ye indi.
+
+Fizik ilk sürümde 3 elemanlı NumPy dizileriyle yazılmıştı ve bir tur simülasyonu yaklaşık 20 sn sürüyordu. İç döngü saf Python float'larına çevrildi, ince adım (1/600 sn) yalnızca pota çevresinde kullanıldı. Böylece 101 testin tamamı 1 saniyenin altında çalışıyordu.
 
 **2. Güç barı hatası → isabet oranı** (her hücre 200 atış, rastgele küçük yanal sapma dahil):
 
@@ -194,6 +215,11 @@ Kusursuz oynayan bir bot 40 puanın tamamını alır ve 27 topu yaklaşık 40 sa
 - [x] Top fiziği, güç barı, HUD, gölgeler, ses, yapay zekâ rakipler, skor tablosu
 - [x] GitHub Actions ile otomatik testler
 - [x] README'nin son hali ve ekran görüntüsü
+- [x] Topun dönüşü: backspin, zemin sürtünmesi ve yuvarlanma
+- [x] Eklemli oyuncu modeli (2-bone IK) ve şut/sıçrama/koşu animasyonları
+- [x] Instanced seyirci kalabalığı (~2000 seyirci, tek draw call)
+- [x] SSAO (G-buffer, yarım küre örnekleme, bulanıklaştırma)
+- [x] Yerel iki oyunculu mod ve tiebreaker
 ## Ekip
 | Ad Soyad    | Öğrenci No | Rol / Sorumluluk            |
 |-------------|------------|-----------------------------|

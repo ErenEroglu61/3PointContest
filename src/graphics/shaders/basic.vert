@@ -14,6 +14,8 @@ out vec3 v_normal;
 out vec3 v_local_normal;
 out vec2 v_uv;
 out vec4 v_light_space;
+out vec3 v_view_normal;
+out float v_view_depth;
 
 void main() {
     vec4 world = u_model * vec4(in_position, 1.0);
@@ -22,5 +24,8 @@ void main() {
     v_local_normal = in_normal;
     v_uv = in_uv;
     v_light_space = u_light_vp * world;
-    gl_Position = u_proj * u_view * world;
+    vec4 view = u_view * world;
+    v_view_normal = mat3(u_view) * v_normal;
+    v_view_depth = -view.z;
+    gl_Position = u_proj * view;
 }
