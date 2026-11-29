@@ -27,8 +27,13 @@ in vec3 v_normal;
 in vec3 v_local_normal;
 in vec2 v_uv;
 in vec4 v_light_space;
+in vec3 v_view_normal;
+in float v_view_depth;
 
-out vec4 f_color;
+layout(location = 0) out vec4 f_color;
+// SSAO G-buffer'ı: görüş uzayı normali + doğrusal derinlik. Saydam çizimler (alpha < 1)
+// sıfır yazar; karıştırma (SRC_ALPHA) sayesinde alttaki opak yüzeyin değeri korunur.
+layout(location = 1) out vec4 f_normal_depth;
 
 float shadow_factor(vec3 n) {
     vec3 p = v_light_space.xyz / v_light_space.w * 0.5 + 0.5;
@@ -78,6 +83,7 @@ vec3 ball_albedo(vec3 n, int mat) {
 }
 
 void main() {
+    f_normal_depth = u_alpha < 0.999 ? vec4(0.0) : vec4(normalize(v_view_normal), v_view_depth);
     if (u_material == MAT_UNLIT) {
         f_color = vec4(u_color, u_alpha);
         return;

@@ -14,7 +14,7 @@ from src.contest.rack import ShotSequence
 from src.contest.scoring import ShotResult, ShotStatus
 from src.contest.timer import ROUND_SECONDS, ContestTimer
 from src.game import layout
-from src.physics.ball_physics import BallBody, PhysicsWorld
+from src.physics.ball_physics import BallBody, PhysicsWorld, backspin
 from src.physics.shot import PowerMeter, shot_velocity
 
 MOVE_TIME = 0.9          # rack'ten rack'e yürüme süresi (sn)
@@ -66,6 +66,7 @@ class GameRound:
         self.flying: list[FlyingBall] = []
         self.time = 0.0
         self.last_made_time = -10.0     # file animasyonu için
+        self.last_release_time = -10.0  # oyuncu animasyonu (sıçrama, takip hareketi) için
 
     # ------------------------------------------------------------------
     # durum
@@ -121,6 +122,28 @@ class GameRound:
         n = math.hypot(x, z) or 1.0
         return (-x / n, -z / n)
 
+    def move_progress(self) -> float | None:
+        """İstasyonlar arası yürüyüşün ilerlemesi (0-1); yürümüyorsa None."""
+        if self._move_from is None:
+            return None
+        return min(1.0, self._move_t / self._move_duration)
+
+    def move_direction(self) -> tuple[float, float] | None:
+        """Yürüyüş yönü (yatay birim vektör); yürümüyorsa None."""
+        if self._move_from is None:
+            return None
+        sx, sz = layout.SPOT_POSITIONS[self.seq.stations[self._move_from].name]
+        tx, tz = layout.SPOT_POSITIONS[self.station.name]
+        n = math.hypot(tx - sx, tz - sz) or 1.0
+        return ((tx - sx) / n, (tz - sz) / n)
+
+    def held_orientation(self) -> np.ndarray:
+        """Eldeki topun yönelimi (3x3): oyuncunun bakış yönüne çevrili."""
+        fx, fz = self.facing()
+        a = math.atan2(fx, fz)
+        c, s = math.cos(a), math.sin(a)
+        return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
     def release_point(self) -> np.ndarray:
         x, z = self.player_position()
         fx, fz = self.facing()
@@ -149,9 +172,12 @@ class GameRound:
         result = self.seq.release(si, bi)
         start = self.release_point()
         velocity = shot_velocity(start, self.world.hoop.center, value, self.rng)
-        fb = FlyingBall(BallBody(start, velocity), result, result.ball)
+        body = BallBody(start, velocity, angular_velocity=backspin(velocity),
+                        orientation=self.held_orientation())
+        fb = FlyingBall(body, result, result.ball)
         self.flying.append(fb)
         self.reload = RELOAD_TIME
+        self.last_release_time = self.time
         self._emit("release", meter=value, ball=result.ball)
         if result.status.is_void:
             self._emit("void", status=result.status, ball=result.ball)

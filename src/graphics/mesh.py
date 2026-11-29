@@ -88,6 +88,41 @@ def cylinder(radius: float, height: float, segments: int = 24, caps: bool = True
     return _pack(np.array(pos), np.array(nrm), np.array(uv)), np.array(idx, dtype="u4")
 
 
+def frustum(r_bottom: float, r_top: float, height: float = 1.0, segments: int = 20,
+            squash: tuple[float, float, float] = (1.0, 1.0, 1.0)):
+    """Kesik koni: tabanı y=0'da, y ekseni boyunca uzanır, iki ucu kapalı (uzuvlar ve gövde için).
+
+    ``squash``: konum ölçeği (ör. önden arkaya basık gövde); normaller ters ölçekle düzeltilir.
+    """
+    pos, nrm, uv, idx = [], [], [], []
+    slope = (r_bottom - r_top) / height
+    for s in range(segments + 1):
+        t = 2 * math.pi * s / segments
+        c, sn = math.cos(t), math.sin(t)
+        n = (c, slope, sn)
+        pos += [(r_bottom * c, 0, r_bottom * sn), (r_top * c, height, r_top * sn)]
+        nrm += [n, n]
+        uv += [(s / segments, 0), (s / segments, 1)]
+    for s in range(segments):
+        a = 2 * s
+        idx += [a, a + 1, a + 2, a + 1, a + 3, a + 2]
+    for y, ny, r in ((0.0, -1.0, r_bottom), (height, 1.0, r_top)):
+        center = len(pos)
+        pos.append((0, y, 0)); nrm.append((0, ny, 0)); uv.append((0.5, 0.5))
+        for s in range(segments + 1):
+            t = 2 * math.pi * s / segments
+            pos.append((r * math.cos(t), y, r * math.sin(t)))
+            nrm.append((0, ny, 0))
+            uv.append((0.5 + 0.5 * math.cos(t), 0.5 + 0.5 * math.sin(t)))
+        for s in range(segments):
+            idx += [center, center + 1 + s, center + 2 + s]
+    sq = np.array(squash, dtype=float)
+    p = np.array(pos, dtype=float) * sq
+    n = np.array(nrm, dtype=float) / sq
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    return _pack(p, n, np.array(uv)), np.array(idx, dtype="u4")
+
+
 def torus(major: float, minor: float, major_segments: int = 48, minor_segments: int = 12):
     """XZ düzleminde yatan simit (pota çemberi)."""
     pos, nrm, uv = [], [], []

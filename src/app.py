@@ -16,12 +16,14 @@ from src.contest.records import HighScores, ScoreRecord
 from src.contest.scoring import ShotStatus
 from src.contest.timer import ROUND_SECONDS, format_clock
 from src.contest.tournament import PHASE_LABELS, Player, Tournament
+from src.contest.versus import VersusMatch
 from src.game import layout
 from src.game.round import GameRound, RoundPhase
 from src.graphics.ball_object import preview_balls, round_balls
 from src.graphics.camera import CameraMode, CameraRig
 from src.graphics.hud import HUD
-from src.graphics.renderer import Renderer
+from src.graphics.player_model import PlayerState
+from src.graphics.renderer import SSAO_MODES, Renderer
 from src.graphics.utils.image import save_png
 from src.physics.shot import SWEET_SPOT
 
@@ -38,6 +40,8 @@ BALL_COLORS = {
     BallType.MONEY: (0.9, 0.2, 0.25, 1),
     BallType.BLUE_MONEY: (0.25, 0.55, 1.0, 1),
 }
+# Oyuncu görünümü: (forma, ten). İkili maçta ikinci oyuncu mavi formayla atar.
+LOOKS = [((0.85, 0.15, 0.18), (0.55, 0.38, 0.28)), ((0.12, 0.32, 0.85), (0.36, 0.24, 0.17))]
 SHORT_LABELS = {"corner_left": "SK", "wing_left": "SKN", "logo_left": "SL", "center": "T",
                 "logo_right": "GL", "wing_right": "GKN", "corner_right": "GK"}
 
@@ -49,11 +53,12 @@ class Mode(Enum):
     SUMMARY = "summary"
     STANDINGS = "standings"
     FINISHED = "finished"
+    VERSUS = "versus"          # ikili maç: turlar arası skor tablosu ve sonuç
 
 
 class App:
     def __init__(self, ctx, window=None, player_name: str = "OYUNCU", seed: int | None = None,
-                 mute: bool = False, scores_path: Path | str | None = None):
+                 mute: bool = False, scores_path: Path | str | None = None, player2_name: str = "OYUNCU 2"):
         self.ctx = ctx
         self.window = window
         self.renderer = Renderer(ctx)
@@ -62,6 +67,8 @@ class App:
         self.sound = SoundBank(enabled=not mute and window is not None)
         self.rng = random.Random(seed)
         self.player_name = player_name.upper()[:14]
+        self.player2_name = player2_name.upper()[:14]
+        self.versus: VersusMatch | None = None
         self.highscores = HighScores(scores_path) if scores_path else HighScores()
 
         self.mode = Mode.MENU
@@ -84,11 +91,34 @@ class App:
     # Akış
     def start_practice(self) -> None:
         self.tournament = None
+        self.versus = None
         self.round_duration = ROUND_SECONDS
         self.round_phase_label = "ANTRENMAN"
         self.mode = Mode.SELECT_RACK
 
+    def start_versus(self) -> None:
+        """Yerel iki oyunculu maç: aynı klavyede sırayla atış."""
+        self.tournament = None
+        name1 = "OYUNCU 1" if self.player_name == "OYUNCU" else self.player_name
+        name2 = self.player2_name if self.player2_name != name1 else f"{self.player2_name} B"[:14]
+        self.versus = VersusMatch((Player(name1, human=True), Player(name2, human=True)))
+        self.mode = Mode.VERSUS
+
+    @property
+    def shooter_name(self) -> str:
+        """Şu an atış yapan (ya da sırası gelen) oyuncunun adı."""
+        if self.versus is not None and self.versus.current_turn is not None:
+            return self.versus.current_turn.player.name
+        return self.player_name
+
+    @property
+    def shooter_look(self) -> tuple:
+        if self.versus is not None and self.versus.current_turn is not None:
+            return LOOKS[self.versus.players.index(self.versus.current_turn.player)]
+        return LOOKS[0]
+
     def start_tournament(self) -> None:
+        self.versus = None
         self.ai_profiles = ai_players(7, self.rng)
         self.human = Player(self.player_name, human=True)
         self.tournament = Tournament([self.human, *self.ai_profiles], self.rng)
@@ -110,6 +140,10 @@ class App:
             turn = self.tournament.current_turn
             self.round_duration = turn.duration
             self.round_phase_label = PHASE_LABELS[turn.phase]
+        elif self.versus is not None:
+            turn = self.versus.current_turn
+            self.round_duration = turn.duration
+            self.round_phase_label = f"IKILI MAC - TIEBREAKER {turn.index}" if turn.tiebreaker else "IKILI MAC"
         self.round = GameRound(money_rack, self.round_duration, rng=self.rng)
         self.rig.mode = CameraMode.SHOOTER
         self.rig.update(0.0, self.round.player_position(), snap=True)
@@ -118,15 +152,27 @@ class App:
 
     def finish_round(self) -> None:
         score = self.round.score
-        mode = "tournament" if self.tournament is not None else "practice"
-        self.last_rank = self.highscores.add(ScoreRecord(self.player_name, score, mode))
-        try:
-            self.highscores.save()
-        except OSError:
-            pass
+        self.last_rank = None
+        if self.versus is not None:
+            mode = "versus"
+            record = not self.versus.current_turn.tiebreaker   # 30 sn'lik turlar tabloya girmez
+        else:
+            mode = "tournament" if self.tournament is not None else "practice"
+            record = True
+        if record:
+            self.last_rank = self.highscores.add(ScoreRecord(self.shooter_name, score, mode))
+            try:
+                self.highscores.save()
+            except OSError:
+                pass
         self.mode = Mode.SUMMARY
 
     def continue_after_summary(self) -> None:
+        self.messages.clear()     # tur sonu yazıları (SURE DOLDU vb.) sonraki ekrana taşmasın
+        if self.versus is not None:
+            self.versus.submit_score(self.round.score)
+            self.mode = Mode.VERSUS
+            return
         if self.tournament is None:
             self.mode = Mode.MENU
             return
@@ -157,6 +203,8 @@ class App:
             elif key == glfw.KEY_C:
                 mode = self.rig.cycle()
                 self.flash(f"KAMERA: {mode.value}", WHITE, 1.2, 3)
+            elif key == glfw.KEY_O:
+                self.cycle_ssao()
             self._on_key(key)
 
         if self.rig.mode is CameraMode.FREE:
@@ -177,6 +225,8 @@ class App:
                 self.start_tournament()
             elif key == glfw.KEY_P:
                 self.start_practice()
+            elif key in (glfw.KEY_2, glfw.KEY_KP_2, glfw.KEY_V):
+                self.start_versus()
             elif key == glfw.KEY_ESCAPE:
                 self.window.close()
         elif m is Mode.SELECT_RACK:
@@ -199,6 +249,7 @@ class App:
             elif key == glfw.KEY_ESCAPE:
                 self.round = None
                 self.tournament = None
+                self.versus = None
                 self.mode = Mode.MENU
         elif m is Mode.SUMMARY:
             if key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER, glfw.KEY_SPACE):
@@ -212,6 +263,26 @@ class App:
             if key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER, glfw.KEY_ESCAPE):
                 self.tournament = None
                 self.mode = Mode.MENU
+        elif m is Mode.VERSUS:
+            if key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER, glfw.KEY_SPACE):
+                self.continue_after_versus()
+            elif key == glfw.KEY_R and self.versus.finished:
+                self.versus = self.versus.rematch()
+            elif key == glfw.KEY_ESCAPE:
+                self.versus = None
+                self.mode = Mode.MENU
+
+    def continue_after_versus(self) -> None:
+        if self.versus.finished:
+            self.versus = None
+            self.mode = Mode.MENU
+        else:
+            self.mode = Mode.SELECT_RACK
+
+    def cycle_ssao(self) -> None:
+        r = self.renderer
+        r.ssao_mode = (r.ssao_mode + 1) % len(SSAO_MODES)
+        self.flash(f"SSAO: {SSAO_MODES[r.ssao_mode]}", WHITE, 1.2, 3)
 
     # ==================================================================
     # Güncelleme
@@ -238,7 +309,7 @@ class App:
                 self.rig.mode = CameraMode.BROADCAST
             spot = MAIN_LOCATIONS[self.rack_choice].name
             self.rig.update(dt, layout.SPOT_POSITIONS[spot])
-        elif self.mode in (Mode.MENU, Mode.STANDINGS, Mode.FINISHED):
+        elif self.mode in (Mode.MENU, Mode.STANDINGS, Mode.FINISHED, Mode.VERSUS):
             if self.rig.mode is CameraMode.FREE:
                 self.rig.update(dt, (0, 0))
             else:
@@ -290,21 +361,46 @@ class App:
             return 0.0
         return math.exp(-2.2 * t) * (0.55 + 0.45 * math.cos(t * 13.0))
 
+    def cheer(self) -> float:
+        """Tribün coşkusu (0-1): sayıdan hemen sonra en yüksek, birkaç saniyede söner."""
+        if self.round is None or self.mode not in (Mode.PLAYING, Mode.SUMMARY):
+            return 0.0
+        t = self.round.time - self.round.last_made_time
+        if t < 0 or t > 6.0:
+            return 0.0
+        return min(1.0, t * 6.0) * math.exp(-0.7 * t)
+
+    def player_state(self) -> PlayerState | None:
+        """Çizilecek oyuncunun animasyon durumu (oyuncu kamerasında gizlenir)."""
+        jersey, skin = self.shooter_look
+        if self.mode is Mode.PLAYING and self.round is not None:
+            if self.rig.mode is CameraMode.SHOOTER:
+                return None
+            r = self.round
+            return PlayerState(
+                position=r.player_position(), facing=r.facing(), jersey=jersey, skin=skin,
+                holding=r.held_ball() is not None, lift=r.meter.value, charging=r.meter.charging,
+                since_release=r.time - r.last_release_time, walk_progress=r.move_progress(),
+                walk_direction=r.move_direction(), time=self.time)
+        if self.mode is Mode.SELECT_RACK:
+            start = MAIN_LOCATIONS[0].name
+            x, z = layout.SPOT_POSITIONS[start]
+            n = math.hypot(x, z)
+            return PlayerState((x, z), (-x / n, -z / n), jersey, skin, time=self.time)
+        return None
+
     def draw(self, fbo, size: tuple[int, int]) -> None:
-        player = None
         highlight = None
         if self.mode is Mode.PLAYING and self.round is not None:
             balls = round_balls(self.round)
             money_rack = self.round.seq.money_rack
-            if self.rig.mode is not CameraMode.SHOOTER:
-                player = (self.round.player_position(), self.round.facing())
         else:
             money_rack = MAIN_LOCATIONS[self.rack_choice].name
             balls = preview_balls(money_rack)
             if self.mode is Mode.SELECT_RACK:
                 highlight = layout.SPOT_POSITIONS[money_rack]
         self.renderer.render(fbo, size, self.rig.camera, balls, money_rack, self.time,
-                             self.net_sway(), highlight, player)
+                             self.net_sway(), highlight, self.player_state(), self.cheer())
         self.draw_hud(*size)
         self.hud.flush(*size)
 
@@ -316,6 +412,7 @@ class App:
             Mode.SUMMARY: self._hud_summary,
             Mode.STANDINGS: self._hud_standings,
             Mode.FINISHED: self._hud_standings,
+            Mode.VERSUS: self._hud_versus,
         }[self.mode](w, h)
         hud = self.hud
         if self.window is not None:
@@ -331,12 +428,13 @@ class App:
     def _hud_menu(self, w, h):
         hud = self.hud
         hud.rect(0, 0, w, h, (0, 0, 0, 0.3))
-        hud.rect(w / 2 - 330, h * 0.42 - 30, 660, 400, PANEL)
+        hud.rect(w / 2 - 330, h * 0.42 - 30, 660, 440, PANEL)
         hud.text(w / 2, h * 0.14, "3 POINT CONTEST", 10, GOLD, align="center")
         hud.text(w / 2, h * 0.14 + 85, "MODERNGL UCLUK YARISMASI SIMULASYONU", 3, WHITE, align="center")
         y = h * 0.42
-        for line, color in (("ENTER  TURNUVA (8 OYUNCU, 2 TUR)", WHITE), ("P      ANTRENMAN (70 SN)", WHITE),
-                            ("F1     KONTROLLER", GREY), ("ESC    CIKIS", GREY)):
+        for line, color in (("ENTER  TURNUVA (8 OYUNCU, 2 TUR)", WHITE), ("2      IKI OYUNCU (SIRAYLA)", WHITE),
+                            ("P      ANTRENMAN (70 SN)", WHITE), ("F1     KONTROLLER", GREY),
+                            ("ESC    CIKIS", GREY)):
             hud.text(w / 2 - 260, y, line, 4, color)
             y += 42
         top = self.highscores.top(5)
@@ -346,7 +444,7 @@ class App:
         if not top:
             hud.text(w / 2, y, "HENUZ KAYIT YOK", 3, GREY, align="center")
         for i, r in enumerate(top, 1):
-            mode = "TURNUVA" if r.mode == "tournament" else "ANTRENMAN"
+            mode = {"tournament": "TURNUVA", "versus": "IKILI"}.get(r.mode, "ANTRENMAN")
             hud.text(w / 2 - 280, y, f"{i}. {r.name:<14} {r.score:>3}  {mode:<9} {r.date[:10]}", 3, WHITE)
             y += 28
 
@@ -365,6 +463,10 @@ class App:
         if self.tournament is not None and self.tournament.current_turn is not None:
             turn = self.tournament.current_turn
             hud.text(20, 20, f"{PHASE_LABELS[turn.phase]} - SIRA SENDE ({int(turn.duration)} SN)", 3, GOLD)
+        if self.versus is not None and self.versus.current_turn is not None:
+            turn = self.versus.current_turn
+            label = f"TIEBREAKER {turn.index}" if turn.tiebreaker else "IKILI MAC"
+            hud.text(20, 20, f"{label} - SIRA: {turn.player.name} ({int(turn.duration)} SN)", 3, GOLD)
         hud.text(20, 50, f"SECIM: {SPOT_LABELS[spot]}  (5 MONEY TOPU, HER BIRI 2 PUAN)", 3, WHITE)
 
     def _hud_playing(self, w, h):
@@ -380,9 +482,16 @@ class App:
         hud.text(w - 220, 44, "SKOR", 3, GREY)
         hud.text(w - 24, 60, str(r.score), 8, GOLD, align="right")
         hud.rect(12, 8, 400, 92, PANEL)
-        hud.text(24, 18, self.player_name, 4, WHITE)
+        hud.text(24, 18, self.shooter_name, 4, WHITE)
         hud.text(24, 52, self.round_phase_label, 3, GOLD)
         hud.text(24, 76, f"KAMERA: {self.rig.mode.value}  KALAN TOP: {r.seq.balls_left}", 2, GREY)
+        if self.versus is not None:
+            opp = self.versus.opponent
+            target = self.versus.target()
+            hud.rect(w - 230, 130, 218, 58, PANEL)
+            hud.text(w - 220, 138, f"RAKIP: {opp.name}", 2, GREY)
+            text = "HENUZ ATMADI" if target is None else f"HEDEF: {target + 1}"
+            hud.text(w - 220, 160, text, 3, BLUE if target is None or r.score <= target else GREEN)
         # Geri sayım
         if r.phase is RoundPhase.COUNTDOWN:
             hud.text(w / 2, h * 0.38, str(math.ceil(r.countdown)), 16, GOLD, align="center")
@@ -446,7 +555,8 @@ class App:
     def _hud_summary(self, w, h):
         hud, r = self.hud, self.round
         hud.rect(w / 2 - 360, h * 0.2, 720, 420, PANEL)
-        hud.text(w / 2, h * 0.2 + 25, "TUR BITTI", 6, GOLD, align="center")
+        title = f"{self.shooter_name} - TUR BITTI" if self.versus is not None else "TUR BITTI"
+        hud.text(w / 2, h * 0.2 + 25, title, 6, GOLD, align="center")
         hud.text(w / 2, h * 0.2 + 95, f"{r.score} PUAN", 10, WHITE, align="center")
         made = sum(1 for res in r.seq.results if res.status is ShotStatus.MADE)
         shots = len(r.seq.results)
@@ -508,6 +618,43 @@ class App:
                                      f"{int(turn.duration)} SN)", 4, WHITE, align="center")
             hud.text(w / 2, h - 60, "ENTER: ATISA HAZIRLAN   ESC: MENU", 3, GREY, align="center")
 
+    def _hud_versus(self, w, h):
+        hud, v = self.hud, self.versus
+        if v is None:
+            return
+        bw = 760
+        x0 = w / 2 - bw / 2
+        rows = len(v.rounds)
+        bh = 300 + rows * 40
+        y0 = h / 2 - bh / 2
+        hud.rect(x0, y0, bw, bh, PANEL)
+        hud.text(w / 2, y0 + 20, "IKILI MAC", 6, GOLD, align="center")
+        # tablo başlığı
+        cols = (x0 + 60, x0 + 380, x0 + 580)
+        y = y0 + 100
+        for player, cx in zip(v.players, cols[1:]):
+            color = (*LOOKS[v.players.index(player)][0], 1)
+            hud.rect(cx - 6, y - 4, 160, 30, color)
+            hud.text(cx + 74, y, player.name, 3, WHITE, align="center")
+        y += 46
+        for i, scores in enumerate(v.rounds):
+            hud.text(cols[0], y, "70 SN TUR" if i == 0 else f"TIEBREAKER {i} (30 SN)", 3, GREY)
+            for player, cx in zip(v.players, cols[1:]):
+                score = scores.get(player)
+                hud.text(cx + 74, y, "-" if score is None else str(score), 4, WHITE, align="center")
+            y += 40
+        if v.finished:
+            hud.text(w / 2, y + 20, f"KAZANAN: {v.winner.name}", 7, GOLD, align="center")
+            hud.text(w / 2, y0 + bh - 40, "R: ROVANS   ENTER: ANA MENU", 3, GREY, align="center")
+        else:
+            turn = v.current_turn
+            if turn.tiebreaker and not v.current_scores:
+                hud.text(w / 2, y + 10, "BERABERLIK! 30 SANIYELIK TIEBREAKER", 4, RED, align="center")
+            hud.text(w / 2, y + 60, f"SIRADAKI: {turn.player.name}  ({int(turn.duration)} SN)", 4, WHITE,
+                     align="center")
+            hud.text(w / 2, y0 + bh - 40, "KLAVYEYI SIRADAKI OYUNCUYA VER   ENTER: HAZIRIM   ESC: MENU", 3,
+                     GREY, align="center")
+
     def _hud_help(self, w, h):
         hud = self.hud
         lines = [
@@ -515,6 +662,7 @@ class App:
             "SPACE      BASILI TUT: GUC BARI, BIRAK: AT",
             "TAB        LOGO PEDESTALINI ATLA",
             "C          KAMERA: OYUNCU / YAYIN / SERBEST",
+            "O          SSAO: ACIK / KAPALI / SADECE AO",
             "WASD Q E   SERBEST KAMERA HAREKETI",
             "FARE SURUK SERBEST KAMERA BAKIS",
             "TEKERLEK   YAKINLASTIR",

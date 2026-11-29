@@ -116,28 +116,34 @@ def ball_slot_position(spot: str, slot: int, pedestal: bool) -> np.ndarray:
 
 
 def stands_parts() -> list[PartSpec]:
-    """Saha çevresinde basamaklı tribünler ve reklam panoları."""
+    """Saha çevresinde basamaklı tribünler (iki yan + iki uç) ve reklam panoları.
+
+    Basamak ölçüleri ``crowd`` modülüyle ortaktır: seyirciler bu basamakların üstüne oturur.
+    """
+    from src.graphics import crowd
+
     parts = []
     hw = layout.HALF_WIDTH
     length = layout.COURT_LENGTH + 8
     cz = layout.MIDCOURT_Z
+    depth = crowd.TIER_DEPTH
     for side in (-1, 1):
-        for tier in range(6):
-            depth = 1.2
-            x = side * (hw + 3.2 + tier * depth + depth / 2)
-            h = 0.6 + tier * 0.55
+        for tier in range(crowd.SIDE_TIERS):
+            x = side * (hw + crowd.SIDE_OFFSET + tier * depth + depth / 2)
+            h = crowd.tier_height(tier)
             shade = 0.10 + 0.025 * (tier % 2)
             parts.append(PartSpec(geo.box(depth, h, length), translate(x, h / 2, cz),
                                   (shade, shade * 1.1, shade * 1.6), specular=0.05, cast_shadow=False))
         # saha kenarı reklam panosu
         parts.append(PartSpec(geo.box(0.12, 0.9, layout.COURT_LENGTH), translate(side * (hw + 2.0), 0.45, cz),
                               (0.08, 0.14, 0.45), specular=0.4, cast_shadow=False))
-    for tier in range(5):
-        depth = 1.2
-        z = layout.BASELINE_Z - 5.0 - tier * depth - depth / 2
-        h = 0.6 + tier * 0.55
-        parts.append(PartSpec(geo.box(2 * hw + 16, h, depth), translate(0, h / 2, z),
-                              (0.10, 0.11, 0.17), specular=0.05, cast_shadow=False))
+    for end in (-1, 1):
+        baseline = layout.BASELINE_Z if end < 0 else layout.FAR_BASELINE_Z
+        for tier in range(crowd.END_TIERS):
+            z = baseline + end * (crowd.END_OFFSET + tier * depth + depth / 2)
+            h = crowd.tier_height(tier)
+            parts.append(PartSpec(geo.box(2 * hw + 16, h, depth), translate(0, h / 2, z),
+                                  (0.10, 0.11, 0.17), specular=0.05, cast_shadow=False))
     return parts
 
 
